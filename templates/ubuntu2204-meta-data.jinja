@@ -1,0 +1,9 @@
+#template=cheetah
+# Per-host identity: System.hostname (or autoinstall_meta hostname), falling
+# back to the System/profile name for profile-level renders (no System).
+#set $pxe_hostname = $getVar('hostname', '').strip()
+#if $pxe_hostname == ''
+#set $pxe_hostname = $getVar('system_name', $getVar('name', 'ubuntu-pxe'))
+#end if
+instance-id: $pxe_hostname
+local-hostname: '$pxe_hostname'

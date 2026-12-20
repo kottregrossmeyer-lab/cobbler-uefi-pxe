@@ -1,0 +1,101 @@
+#version=RHEL9
+# Managed by Cobbler (Cheetah). Based on the official Cobbler built-in-sample.ks
+# and the Anaconda-generated /root/anaconda-ks.cfg from Rocky Linux 9.9.
+# Hardware-independent unattended Kickstart for UEFI x86_64 servers.
+#
+# Per-host parameters (rendered by Cheetah at request time):
+#   hostname - System.hostname (or autoinstall_meta hostname). Falls back to the
+#              System/profile name when a profile is rendered directly
+#              (profile-level renders have no System).
+#   rootpw   - default_password_crypted: System autoinstall_meta override when
+#              set, otherwise the Cobbler setting of the same name.
+#set $pxe_hostname = $getVar('hostname', '').strip()
+#if $pxe_hostname == ''
+#set $pxe_hostname = $getVar('system_name', $getVar('name', 'cobbler'))
+#end if
+
+text
+eula --agreed
+firstboot --disable
+skipx
+lang en_US.UTF-8
+keyboard --vckeymap=us --xlayouts='us'
+timezone Asia/Shanghai --utc
+
+# Local Cobbler mirror (offline install source)
+url --url=$tree
+
+# Use the first link-up NIC regardless of its physical kernel name.
+# --hostname is the per-host name; %post below also writes /etc/hostname.
+network --bootproto=dhcp --device=link --activate --onboot=yes --hostname=$pxe_hostname
+
+# Per-host root password (SHA-512 crypt). System autoinstall_meta
+# default_password_crypted overrides the Cobbler setting for registered hosts.
+rootpw --iscrypted $default_password_crypted
+
+firewall --enabled --service=ssh
+selinux --enforcing
+zerombr
+
+# The live installer picks the first non-removable whole disk at run time.
+# Nothing about a particular machine's disk name (sda/nvme/vda) is hard-coded.
+%pre --interpreter=/usr/bin/python3 --log=/tmp/pxe-disk.log --erroronfail
+import glob
+import os
+import re
+
+pat = re.compile(r"^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|nvme\d+n\d+)$")
+candidates = []
+for path in sorted(glob.glob("/sys/block/*")):
+    name = os.path.basename(path)
+    if not pat.match(name):
+        continue
+    try:
+        removable = open(path + "/removable").read().strip()
+        size = int(open(path + "/size").read().strip())
+    except OSError:
+        continue
+    if removable == "1" or size <= 0:
+        continue
+    candidates.append(name)
+
+if not candidates:
+    raise SystemExit("PXE-KS: no non-removable whole disk found")
+
+disk = candidates[0]
+with open("/tmp/pxe-disk.ks", "w") as out:
+    out.write("ignoredisk --only-use=" + disk + "\n")
+    out.write("clearpart --all --initlabel --drives=" + disk + "\n")
+    out.write("bootloader --boot-drive=" + disk + ' --append="nomodeset"\n')
+with open("/tmp/pxe-disk.log", "a") as log:
+    log.write("PXE-KS: selected first disk " + disk + " from " + repr(candidates) + "\n")
+%end
+
+%include /tmp/pxe-disk.ks
+
+# Plain automatic LVM layout, no manual partition scheme.
+autopart --type=lvm
+
+reboot
+
+%packages
+@^minimal-environment
+linux-firmware
+kernel-modules-extra
+dracut-config-generic
+%end
+
+%post --log=/root/ks-post.log
+# Per-host hostname: network --hostname above is the primary mechanism; write
+# /etc/hostname as a fallback and notify systemd when it is available.
+hostnamectl set-hostname '$pxe_hostname' 2>/dev/null || true
+printf '%s\n' '$pxe_hostname' > /etc/hostname
+# Initial baseline: allow root password login on the console and SSH.
+# Harden after installation (see chapter 14).
+mkdir -p /etc/ssh/sshd_config.d
+printf '%s\n' 'PermitRootLogin yes' > /etc/ssh/sshd_config.d/50-pxe-root-login.conf
+restorecon -F /etc/ssh/sshd_config.d/50-pxe-root-login.conf 2>/dev/null || true
+# Official Cobbler pxe_just_once hook: when this machine is a registered System,
+# tell Cobbler the install finished so it boots from local disk next time.
+$SNIPPET('built-in-autoinstall_done')
+%end

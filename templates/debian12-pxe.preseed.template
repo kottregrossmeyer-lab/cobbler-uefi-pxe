@@ -1,0 +1,123 @@
+#_preseed_V1
+# Debian GNU/Linux 12 (bookworm) preseed managed by Cobbler (Cheetah).
+# Based on the official Debian bookworm example-preseed.txt and Cobbler's
+# built-in sample.seed, adapted for offline netinst + local ISO packages.
+#
+# Per-host parameters (rendered by Cheetah at request time):
+#   hostname - System.hostname (or autoinstall_meta hostname). Falls back to the
+#              System/profile name when a profile is rendered directly
+#              (profile-level renders have no System).
+#   root password - default_password_crypted: System autoinstall_meta override
+#              when set, otherwise the Cobbler setting of the same name.
+#set $pxe_hostname = $getVar('hostname', '').strip()
+#if $pxe_hostname == ''
+#set $pxe_hostname = $getVar('system_name', $getVar('name', 'cobbler'))
+#end if
+#set $myhostname = $pxe_hostname.replace("_", "-")
+
+### Localization
+d-i debian-installer/locale string en_US.UTF-8
+d-i keyboard-configuration/xkb-keymap select us
+d-i keyboard-configuration/toggle select No toggling
+d-i console-setup/ask_detect boolean false
+d-i keyboard-configuration/layoutcode string us
+d-i keyboard-configuration/variantcode string
+
+### Network
+d-i netcfg/choose_interface select auto
+# The isolated PXE LAN intentionally has no default gateway/DNS; the local
+# HTTP mirror is on the same subnet. Continue without prompting for a route.
+d-i netcfg/no_default_route boolean true
+# DHCP on the isolated LAN deliberately hands out no DNS. Supply a local
+# address anyway so netcfg never hits its "nameservers" fallback/GO_BACK path.
+d-i netcfg/get_nameservers string 203.0.113.10
+d-i netcfg/get_hostname string $myhostname
+d-i netcfg/get_domain string local
+d-i netcfg/hostname string $myhostname
+d-i netcfg/wireless_wep string
+d-i netcfg/link_wait_timeout string 30
+d-i netcfg/dhcp_timeout string 60
+
+### Hardware / firmware
+# Load non-free firmware bundled on the official netinst image without prompting.
+d-i hw-detect/load_firmware boolean true
+
+### Clock
+d-i clock-setup/utc boolean true
+d-i time/zone string Asia/Shanghai
+# Offline installation: do not wait on NTP.
+d-i clock-setup/ntp boolean false
+
+### Account
+d-i passwd/root-login boolean true
+d-i passwd/root-password-crypted password $default_password_crypted
+d-i passwd/make-user boolean false
+
+### Apt / package source: local Cobbler HTTP mirror extracted from the netinst ISO (LAN only, no Internet)
+# Release/InRelease are signed by our private mirror key. The public key is added
+# to the initrd archive.gpg and copied to the target apt trusted.gpg.d by the
+# base-installer pre-hook, so no unauthenticated bypass is needed.
+d-i mirror/country string manual
+d-i mirror/protocol string http
+d-i mirror/http/hostname string $http_server
+d-i mirror/http/directory string /cblr/svc/tree/debian12-x86_64
+d-i mirror/http/proxy string
+d-i mirror/suite string bookworm
+d-i mirror/udeb/suite string bookworm
+d-i apt-setup/cdrom/set-first boolean false
+d-i apt-setup/use_mirror boolean true
+d-i apt-setup/services-select multiselect
+d-i apt-setup/non-free-firmware boolean false
+d-i apt-setup/non-free boolean false
+d-i apt-setup/contrib boolean false
+d-i apt-setup/local0/source boolean false
+
+### Partitioning: automatic LVM on the first disk reported by the installer
+# Official supported technique: ask partman to use the first detected disk.
+d-i partman/early_command string debconf-set partman-auto/disk "\$(list-devices disk | head -n1)"
+d-i partman-auto/method string lvm
+d-i partman-auto-lvm/guided_size string max
+d-i partman-lvm/device_remove_lvm boolean true
+d-i partman-md/device_remove_md boolean true
+d-i partman-lvm/confirm boolean true
+d-i partman-lvm/confirm_nooverwrite boolean true
+d-i partman-auto/choose_recipe select atomic
+d-i partman-partitioning/confirm_write_new_label boolean true
+d-i partman/choose_partition select finish
+d-i partman/confirm boolean true
+d-i partman/confirm_nooverwrite boolean true
+
+### Base system
+# Leave the Debian installer's default kernel selection (linux-image-amd64).
+# d-i base-installer/kernel/image string linux-image-amd64
+
+### Packages: install only packages present on the netinst ISO
+d-i pkgsel/run_tasksel boolean false
+d-i pkgsel/upgrade select none
+d-i pkgsel/include string openssh-server sudo wget
+d-i popularity-contest popularity-contest/participate boolean false
+
+### Bootloader
+d-i grub-installer/only_debian boolean true
+d-i grub-installer/with_other_os boolean true
+d-i grub-installer/bootdev string default
+d-i grub-installer/grub2_instead_of_grub_legacy boolean true
+
+### Installed system kernel options
+d-i debian-installer/add-kernel-opts string $kernel_options_post
+
+### Finish: reboot automatically at the end
+d-i finish-install/reboot_in_progress note
+d-i cdrom-detect/eject boolean false
+
+### Late command: allow root password login over SSH (initial baseline)
+# pxe_just_once: for a registered System, tell Cobbler that the install finished
+# so the next boot uses local disk instead of reinstalling. This mirrors RHEL's
+# built-in-autoinstall_done curl and Ubuntu's conditional late-command. /usr/bin/wget
+# exists in the verified netboot initrd (initrd-trusted.gz), and the call is
+# best-effort so a network hiccup cannot fail the whole late_command.
+#set $pxe_nopxe = ''
+#if $getVar('system_name', '') != ''
+#set $pxe_nopxe = ' && (wget -q -O /dev/null -T 10 -t 2 "http://%s/cblr/svc/op/nopxe/system/%s" || true)' % ($http_server, $system_name)
+#end if
+d-i preseed/late_command string in-target sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config && mkdir -p /target/lib/firmware/rtl_nic && cp -a /lib/firmware/rtl_nic/. /target/lib/firmware/rtl_nic/$pxe_nopxe

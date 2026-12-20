@@ -1,0 +1,55 @@
+#template=cheetah
+#cloud-config
+# Ubuntu Server 22.04 LTS autoinstall (Subiquity), managed by Cobbler.
+# Based on the official Subiquity autoinstall reference and cloud-init NoCloud format.
+#
+# Per-host parameters (rendered by Cheetah at request time):
+#   hostname - System.hostname (or autoinstall_meta hostname). Falls back to the
+#              System/profile name when a profile is rendered directly
+#              (profile-level renders have no System).
+#   password - default_password_crypted: System autoinstall_meta override when
+#              set, otherwise the Cobbler setting of the same name. Used for both
+#              the initial "ubuntu" identity and root (SHA-512 crypt).
+#set $pxe_hostname = $getVar('hostname', '').strip()
+#if $pxe_hostname == ''
+#set $pxe_hostname = $getVar('system_name', $getVar('name', 'ubuntu-pxe'))
+#end if
+#set $pxe_root_hash = $getVar('default_password_crypted', '')
+autoinstall:
+  version: 1
+  # Subiquity requires a non-root initial identity; root is enabled below with the same per-host password.
+  identity:
+    hostname: '$pxe_hostname'
+    realname: Ubuntu PXE
+    username: ubuntu
+    password: '$pxe_root_hash'
+  locale: en_US.UTF-8
+  keyboard:
+    layout: us
+  timezone: Asia/Shanghai
+  # Declarative automatic storage layout. "largest" is Subiquity's hardware-independent selector.
+  storage:
+    layout:
+      name: direct
+      match:
+        size: largest
+  ssh:
+    install-server: true
+    allow-pw: true
+  # Use only the packages embedded in the ISO; no third-party drivers.
+  # Subiquity 22.04 only accepts updates: security or all (not "none").
+  source:
+    id: ubuntu-server
+    search_drivers: false
+  updates: security
+  apt:
+    geoip: false
+    fallback: offline-install
+  late-commands:
+    # Enable direct root login with the same per-host password (SHA-512 crypt).
+    - "echo 'root:$pxe_root_hash' | chpasswd --encrypted --root /target"
+    - 'sed -i "s/^#\?PermitRootLogin.*/PermitRootLogin yes/" /target/etc/ssh/sshd_config'
+#if $getVar('system_name', '') != ''
+    # Official Cobbler pxe_just_once hook for a registered System.
+    - 'curl "http://$http_server/cblr/svc/op/nopxe/system/$system_name" -o /dev/null'
+#end if
