@@ -36,7 +36,8 @@ The examples use RFC 5737 addresses. Replace them with your own plan.
 .
 ├── README.md
 ├── docs/
-│   └── debian-dual-nic.md
+│   ├── debian-dual-nic.md
+│   └── frontend.md
 ├── templates/
 │   ├── rhel9-pxe.ks.template
 │   ├── ubuntu2204-user-data.jinja
@@ -174,6 +175,12 @@ If Debian stops at `Network autoconfiguration failed` on one port while the othe
 The fix is an initrd hook that runs before `netcfg`, brings each NIC up, checks `/sys/class/net/*/carrier`, and writes the first port with a link into `netcfg/choose_interface`. It does not hard-code interface names.
 
 See [docs/debian-dual-nic.md](docs/debian-dual-nic.md) for the full build, verification, install, and rollback commands.
+
+## Web UI
+
+If you want a browser UI for distros, profiles, and systems, use the official `cobbler/cobbler-web` container. You do not need to write a frontend; the only file you add is `app-config.json`, mounted at `/config/app-config.json`.
+
+See [docs/frontend.md](docs/frontend.md) for the container command, reverse proxy, and login notes.
 
 ## Troubleshooting
 
