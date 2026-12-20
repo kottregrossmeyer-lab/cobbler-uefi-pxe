@@ -38,6 +38,9 @@ The examples use RFC 5737 addresses. Replace them with your own plan.
 ├── docs/
 │   ├── debian-dual-nic.md
 │   └── frontend.md
+├── frontend/
+│   ├── app-config.json
+│   └── nginx.conf
 ├── templates/
 │   ├── rhel9-pxe.ks.template
 │   ├── ubuntu2204-user-data.jinja
@@ -181,6 +184,11 @@ See [docs/debian-dual-nic.md](docs/debian-dual-nic.md) for the full build, verif
 If you want a browser UI for distros, profiles, and systems, use the official `cobbler/cobbler-web` container. You do not need to write a frontend; the only file you add is `app-config.json`, mounted at `/config/app-config.json`.
 
 See [docs/frontend.md](docs/frontend.md) for the container command, reverse proxy, and login notes.
+
+Drop-in examples:
+
+- [`frontend/app-config.json`](frontend/app-config.json): point the UI at your Cobbler API.
+- [`frontend/nginx.conf`](frontend/nginx.conf): serve the UI and the API on one origin.
 
 ## Troubleshooting
 

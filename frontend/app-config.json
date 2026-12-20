@@ -1,0 +1,5 @@
+{
+  "cobblerUrls": [
+    "https://pxe-web.example.com/cobbler_api"
+  ]
+}
