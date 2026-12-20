@@ -1,17 +1,26 @@
 #version=RHEL9
 # Managed by Cobbler (Cheetah). Based on the official Cobbler built-in-sample.ks
 # and the Anaconda-generated /root/anaconda-ks.cfg from Rocky Linux 9.9.
-# Hardware-independent unattended Kickstart for UEFI x86_64 servers.
+# Hardware-independent unattended Kickstart for UEFI x86_64 lab machines.
 #
-# Per-host parameters (rendered by Cheetah at request time):
+# Per-host parameters (P0, rendered by Cheetah at request time):
 #   hostname - System.hostname (or autoinstall_meta hostname). Falls back to the
-#              System/profile name when a profile is rendered directly
-#              (profile-level renders have no System).
+#              System/profile name when a profile is rendered directly (the
+#              unknown-MAC default route has no System).
 #   rootpw   - default_password_crypted: System autoinstall_meta override when
 #              set, otherwise the Cobbler setting of the same name.
 #set $pxe_hostname = $getVar('hostname', '').strip()
 #if $pxe_hostname == ''
-#set $pxe_hostname = $getVar('system_name', $getVar('name', 'cobbler'))
+#set $pxe_hostname = $getVar('system_name', $getVar('name', ''))
+#if str($pxe_hostname).startswith('system-')
+#set $pxe_hostname = ''
+#end if
+#if $pxe_hostname == ''
+#set $pxe_hostname = 'almalinux9'
+#end if
+#end if
+#if str($pxe_hostname).endswith('-pxe') and $getVar('system_name', '') == ''
+#set $pxe_hostname = str($pxe_hostname)[:-4]
 #end if
 
 text
@@ -69,6 +78,37 @@ with open("/tmp/pxe-disk.ks", "w") as out:
     out.write("bootloader --boot-drive=" + disk + ' --append="nomodeset"\n')
 with open("/tmp/pxe-disk.log", "a") as log:
     log.write("PXE-KS: selected first disk " + disk + " from " + repr(candidates) + "\n")
+# --- pxe-portal agent bootstrap (best effort; never fails the install) --------
+try:
+    import os as _pxe_os
+    import subprocess as _pxe_sp
+    import urllib.request as _pxe_ur
+    _pxe_bundle = "http://$http_server/httpboot/pxe-agent"
+    _pxe_bs = _pxe_ur.urlopen(_pxe_bundle + "/pxe-bootstrap.sh", timeout=5).read()
+    with open("/tmp/pxe-bootstrap.sh", "wb") as _pxe_f:
+        _pxe_f.write(_pxe_bs)
+    _pxe_env = dict(_pxe_os.environ)
+    _pxe_env.update({
+        "PXE_STAGE": "installer_started",
+        "PXE_MESSAGE": "kickstart %pre: installer started (background)",
+        "PXE_AGENT_TOKEN": "$getVar('pxe_agent_token','')",
+        "PXE_BOOT_MAC": "$getVar('pxe_boot_mac','')",
+        "PXE_HOSTNAME": "$pxe_hostname",
+        "PXE_BUNDLE_URL": _pxe_bundle,
+        "PXE_HOOK_RETRIES": "1",
+        "PXE_HOOK_TIMEOUT": "2",
+    })
+    with open("/tmp/pxe-agent-watch.log", "ab") as _pxe_log:
+        _pxe_sp.Popen(["sh", "/tmp/pxe-bootstrap.sh"], env=_pxe_env,
+                      stdin=_pxe_sp.DEVNULL, stdout=_pxe_log, stderr=_pxe_sp.STDOUT,
+                      start_new_session=True)
+except Exception as _pxe_exc:
+    try:
+        with open("/tmp/pxe-agent-watch.log", "a") as _pxe_log:
+            _pxe_log.write("pxe bootstrap failed: %r\n" % (_pxe_exc,))
+    except OSError:
+        pass
+# --- end pxe-portal bootstrap ------------------------------------------------
 %end
 
 %include /tmp/pxe-disk.ks
@@ -90,12 +130,28 @@ dracut-config-generic
 # /etc/hostname as a fallback and notify systemd when it is available.
 hostnamectl set-hostname '$pxe_hostname' 2>/dev/null || true
 printf '%s\n' '$pxe_hostname' > /etc/hostname
-# Initial baseline: allow root password login on the console and SSH.
-# Harden after installation (see chapter 14).
+# Requested lab default: allow root password login on the console and SSH.
 mkdir -p /etc/ssh/sshd_config.d
 printf '%s\n' 'PermitRootLogin yes' > /etc/ssh/sshd_config.d/50-pxe-root-login.conf
 restorecon -F /etc/ssh/sshd_config.d/50-pxe-root-login.conf 2>/dev/null || true
 # Official Cobbler pxe_just_once hook: when this machine is a registered System,
 # tell Cobbler the install finished so it boots from local disk next time.
 $SNIPPET('built-in-autoinstall_done')
+# --- pxe-portal: report bootloader + install_done; install 5s heartbeat agent ---
+B="http://$http_server/httpboot/pxe-agent"
+(curl -fsS --max-time 8 "\$B/pxe-bootstrap.sh" -o /tmp/pxe-bootstrap.sh 2>/dev/null || wget -q -T 8 -O /tmp/pxe-bootstrap.sh "\$B/pxe-bootstrap.sh" 2>/dev/null || python3 -c 'import sys,urllib.request; open(sys.argv[2],"wb").write(urllib.request.urlopen(sys.argv[1],timeout=8).read())' "\$B/pxe-bootstrap.sh" /tmp/pxe-bootstrap.sh 2>/dev/null) || true
+if [ -s /tmp/pxe-bootstrap.sh ]; then
+  PXE_STAGE=bootloader PXE_MESSAGE="kickstart %post: bootloader installed" PXE_AGENT_TOKEN="$getVar('pxe_agent_token','')" PXE_BOOT_MAC="$getVar('pxe_boot_mac','')" PXE_HOSTNAME="$pxe_hostname" PXE_BUNDLE_URL="\$B" PXE_HOOK_RETRIES=1 PXE_HOOK_TIMEOUT=2 sh /tmp/pxe-bootstrap.sh 2>>/root/pxe-agent-hook.log || true
+  PXE_STAGE=install_done PXE_MESSAGE="kickstart %post: installation complete" PXE_AGENT_TOKEN="$getVar('pxe_agent_token','')" PXE_BOOT_MAC="$getVar('pxe_boot_mac','')" PXE_HOSTNAME="$pxe_hostname" PXE_BUNDLE_URL="\$B" PXE_INSTALL_AGENT=1 PXE_INSTALL_ROOT=/ sh /tmp/pxe-bootstrap.sh 2>>/root/pxe-agent-hook.log || true
+fi
+%end
+
+%onerror --interpreter=/bin/sh --log=/tmp/pxe-onerror.log
+B="http://$http_server/httpboot/pxe-agent"
+(curl -fsS --max-time 8 "\$B/pxe-bootstrap.sh" -o /tmp/pxe-bootstrap.sh 2>/dev/null || wget -q -T 8 -O /tmp/pxe-bootstrap.sh "\$B/pxe-bootstrap.sh" 2>/dev/null || python3 -c 'import sys,urllib.request; open(sys.argv[2],"wb").write(urllib.request.urlopen(sys.argv[1],timeout=8).read())' "\$B/pxe-bootstrap.sh" /tmp/pxe-bootstrap.sh 2>/dev/null) || true
+if [ -s /tmp/pxe-bootstrap.sh ]; then
+  PXE_STAGE=failed PXE_MESSAGE="anaconda onerror: installation failed; see /tmp/anaconda.log" PXE_AGENT_TOKEN="$getVar('pxe_agent_token','')" PXE_BOOT_MAC="$getVar('pxe_boot_mac','')" PXE_HOSTNAME="$pxe_hostname" PXE_BUNDLE_URL="\$B" PXE_HOOK_RETRIES=1 PXE_HOOK_TIMEOUT=2 sh /tmp/pxe-bootstrap.sh 2>>/root/pxe-agent-hook.log || true
+fi
+exit 0
+
 %end

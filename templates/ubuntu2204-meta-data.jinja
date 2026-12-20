@@ -1,9 +1,18 @@
 #template=cheetah
-# Per-host identity: System.hostname (or autoinstall_meta hostname), falling
-# back to the System/profile name for profile-level renders (no System).
+# Per-host identity (P0): System.hostname (or autoinstall_meta hostname), falling
+# back to the System/profile name for profile-level renders (unknown-MAC default).
 #set $pxe_hostname = $getVar('hostname', '').strip()
 #if $pxe_hostname == ''
-#set $pxe_hostname = $getVar('system_name', $getVar('name', 'ubuntu-pxe'))
+#set $pxe_hostname = $getVar('system_name', $getVar('name', ''))
+#if str($pxe_hostname).startswith('system-')
+#set $pxe_hostname = ''
+#end if
+#if $pxe_hostname == ''
+#set $pxe_hostname = 'ubuntu2204'
+#end if
+#end if
+#if str($pxe_hostname).endswith('-pxe') and $getVar('system_name', '') == ''
+#set $pxe_hostname = str($pxe_hostname)[:-4]
 #end if
 instance-id: $pxe_hostname
 local-hostname: '$pxe_hostname'

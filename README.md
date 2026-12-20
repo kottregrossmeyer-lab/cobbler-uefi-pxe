@@ -46,7 +46,8 @@ The examples use RFC 5737 addresses. Replace them with your own plan.
 │   ├── ubuntu2204-user-data.jinja
 │   ├── ubuntu2204-meta-data.jinja
 │   ├── ubuntu2204-network-config.jinja
-│   └── debian12-pxe.preseed.template
+│   ├── debian12-pxe.preseed.template
+│   └── pxe-dod-dhcp.template
 └── LICENSE
 ```
 
@@ -130,7 +131,9 @@ The Debian tree is the part that breaks most often. Keep the netboot kernel, ins
 
 ### 4. Templates
 
-The five final answer files are in `templates/`. Copy them to `$BUILD`, then register them as Cobbler template objects. The first line of each file is part of the format: `#version=RHEL9` for Kickstart, `#_preseed_V1` for Debian preseed, and `#template=cheetah` for the Ubuntu network config.
+The six final answer files are in `templates/`. Copy them to `$BUILD`, then register them as Cobbler template objects. The first line of each file is part of the format: `#version=RHEL9` for Kickstart, `#_preseed_V1` for Debian preseed, and `#template=cheetah` for the Ubuntu network config.
+
+The templates mirror the current lab build. They include optional pxe-portal installer hooks (`pxe-bootstrap.sh`); without the portal those hooks fail soft and the install still runs. Site-specific addresses were replaced with `203.0.113.x` examples. `pxe-dod-dhcp.template` is the DHCP template: register it as `pxe-dod-dhcp` with tags `dhcpv4,active`, and replace its subnet, router, and range values with your own.
 
 Register the templates, create four profiles, and bind each profile to its distro UID (not the display name):
 

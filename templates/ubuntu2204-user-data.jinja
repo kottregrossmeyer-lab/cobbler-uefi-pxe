@@ -3,16 +3,25 @@
 # Ubuntu Server 22.04 LTS autoinstall (Subiquity), managed by Cobbler.
 # Based on the official Subiquity autoinstall reference and cloud-init NoCloud format.
 #
-# Per-host parameters (rendered by Cheetah at request time):
+# Per-host parameters (P0, rendered by Cheetah at request time):
 #   hostname - System.hostname (or autoinstall_meta hostname). Falls back to the
-#              System/profile name when a profile is rendered directly
-#              (profile-level renders have no System).
+#              System/profile name when a profile is rendered directly (the
+#              unknown-MAC default route has no System).
 #   password - default_password_crypted: System autoinstall_meta override when
 #              set, otherwise the Cobbler setting of the same name. Used for both
 #              the initial "ubuntu" identity and root (SHA-512 crypt).
 #set $pxe_hostname = $getVar('hostname', '').strip()
 #if $pxe_hostname == ''
-#set $pxe_hostname = $getVar('system_name', $getVar('name', 'ubuntu-pxe'))
+#set $pxe_hostname = $getVar('system_name', $getVar('name', ''))
+#if str($pxe_hostname).startswith('system-')
+#set $pxe_hostname = ''
+#end if
+#if $pxe_hostname == ''
+#set $pxe_hostname = 'ubuntu2204'
+#end if
+#end if
+#if str($pxe_hostname).endswith('-pxe') and $getVar('system_name', '') == ''
+#set $pxe_hostname = str($pxe_hostname)[:-4]
 #end if
 #set $pxe_root_hash = $getVar('default_password_crypted', '')
 autoinstall:
@@ -36,6 +45,18 @@ autoinstall:
   ssh:
     install-server: true
     allow-pw: true
+  # --- pxe-portal agent: installer stage reporting + post-install heartbeat ---
+  # pxe-bootstrap.sh is fetched over plain HTTP on the isolated LAN; it then
+  # fetches pxe-hook.sh, auto-detects the boot NIC MAC, corrects a wrong clock
+  # from the HTTP Date header, enrolls a per-host token on the PXE LAN, reports
+  # the stage and (late-commands) installs/enables the 5s heartbeat agent into
+  # /target. Every failure is swallowed: reporting must never abort an install.
+  early-commands:
+    - |-
+      B="http://$http_server/httpboot/pxe-agent"
+      (curl -fsS --max-time 8 "\$B/pxe-bootstrap.sh" -o /tmp/pxe-bootstrap.sh 2>/dev/null || wget -q -T 8 -O /tmp/pxe-bootstrap.sh "\$B/pxe-bootstrap.sh" 2>/dev/null) || true
+      if [ -s /tmp/pxe-bootstrap.sh ]; then PXE_STAGE=installer_started PXE_MESSAGE="ubuntu early-commands: installer started" PXE_AGENT_TOKEN="$getVar('pxe_agent_token','')" PXE_BOOT_MAC="$getVar('pxe_boot_mac','')" PXE_HOSTNAME="$pxe_hostname" PXE_BUNDLE_URL="\$B" PXE_HOOK_RETRIES=1 PXE_HOOK_TIMEOUT=2 sh /tmp/pxe-bootstrap.sh 2>>/tmp/pxe-agent-hook.log || true; fi
+      true
   # Use only the packages embedded in the ISO; no third-party drivers.
   # Subiquity 22.04 only accepts updates: security or all (not "none").
   source:
@@ -53,3 +74,16 @@ autoinstall:
     # Official Cobbler pxe_just_once hook for a registered System.
     - 'curl "http://$http_server/cblr/svc/op/nopxe/system/$system_name" -o /dev/null'
 #end if
+    # pxe-portal: report install_done, then install the 5s heartbeat agent into /target.
+    - |-
+      B="http://$http_server/httpboot/pxe-agent"
+      (curl -fsS --max-time 8 "\$B/pxe-bootstrap.sh" -o /tmp/pxe-bootstrap.sh 2>/dev/null || wget -q -T 8 -O /tmp/pxe-bootstrap.sh "\$B/pxe-bootstrap.sh" 2>/dev/null) || true
+      if [ -s /tmp/pxe-bootstrap.sh ]; then PXE_STAGE=install_done PXE_MESSAGE="ubuntu late-commands: installation complete" PXE_AGENT_TOKEN="$getVar('pxe_agent_token','')" PXE_BOOT_MAC="$getVar('pxe_boot_mac','')" PXE_HOSTNAME="$pxe_hostname" PXE_BUNDLE_URL="\$B" PXE_INSTALL_AGENT=1 PXE_INSTALL_ROOT=/target sh /tmp/pxe-bootstrap.sh 2>>/tmp/pxe-agent-hook.log || true; fi
+      true
+  # failure reporting (best effort; if the network itself is broken nothing is sent)
+  error-commands:
+    - |-
+      B="http://$http_server/httpboot/pxe-agent"
+      (curl -fsS --max-time 8 "\$B/pxe-bootstrap.sh" -o /tmp/pxe-bootstrap.sh 2>/dev/null || wget -q -T 8 -O /tmp/pxe-bootstrap.sh "\$B/pxe-bootstrap.sh" 2>/dev/null) || true
+      if [ -s /tmp/pxe-bootstrap.sh ]; then PXE_STAGE=failed PXE_MESSAGE="ubuntu autoinstall failed; see /var/log/installer" PXE_AGENT_TOKEN="$getVar('pxe_agent_token','')" PXE_BOOT_MAC="$getVar('pxe_boot_mac','')" PXE_HOSTNAME="$pxe_hostname" PXE_BUNDLE_URL="\$B" PXE_HOOK_RETRIES=1 PXE_HOOK_TIMEOUT=2 sh /tmp/pxe-bootstrap.sh 2>>/tmp/pxe-agent-hook.log || true; fi
+      true

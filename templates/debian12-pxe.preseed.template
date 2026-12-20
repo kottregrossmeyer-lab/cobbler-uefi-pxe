@@ -3,15 +3,24 @@
 # Based on the official Debian bookworm example-preseed.txt and Cobbler's
 # built-in sample.seed, adapted for offline netinst + local ISO packages.
 #
-# Per-host parameters (rendered by Cheetah at request time):
+# Per-host parameters (P0, rendered by Cheetah at request time):
 #   hostname - System.hostname (or autoinstall_meta hostname). Falls back to the
-#              System/profile name when a profile is rendered directly
-#              (profile-level renders have no System).
+#              System/profile name when a profile is rendered directly (the
+#              unknown-MAC default route has no System).
 #   root password - default_password_crypted: System autoinstall_meta override
 #              when set, otherwise the Cobbler setting of the same name.
 #set $pxe_hostname = $getVar('hostname', '').strip()
 #if $pxe_hostname == ''
-#set $pxe_hostname = $getVar('system_name', $getVar('name', 'cobbler'))
+#set $pxe_hostname = $getVar('system_name', $getVar('name', ''))
+#if str($pxe_hostname).startswith('system-')
+#set $pxe_hostname = ''
+#end if
+#if $pxe_hostname == ''
+#set $pxe_hostname = 'debian12'
+#end if
+#end if
+#if str($pxe_hostname).endswith('-pxe') and $getVar('system_name', '') == ''
+#set $pxe_hostname = str($pxe_hostname)[:-4]
 #end if
 #set $myhostname = $pxe_hostname.replace("_", "-")
 
@@ -35,7 +44,7 @@ d-i netcfg/get_hostname string $myhostname
 d-i netcfg/get_domain string local
 d-i netcfg/hostname string $myhostname
 d-i netcfg/wireless_wep string
-d-i netcfg/link_wait_timeout string 30
+d-i netcfg/link_wait_timeout string 10
 d-i netcfg/dhcp_timeout string 60
 
 ### Hardware / firmware
@@ -74,7 +83,7 @@ d-i apt-setup/local0/source boolean false
 
 ### Partitioning: automatic LVM on the first disk reported by the installer
 # Official supported technique: ask partman to use the first detected disk.
-d-i partman/early_command string debconf-set partman-auto/disk "\$(list-devices disk | head -n1)"
+d-i partman/early_command string debconf-set partman-auto/disk "\$(list-devices disk | head -n1)" ; ( B="http://$http_server/httpboot/pxe-agent"; wget -q -T 8 -t 1 -O /tmp/pxe-bootstrap.sh "\$B/pxe-bootstrap.sh" && PXE_STAGE=installer_started PXE_MESSAGE="debian partman early_command: installer started" PXE_AGENT_TOKEN="$getVar('pxe_agent_token','')" PXE_BOOT_MAC="$getVar('pxe_boot_mac','')" PXE_HOSTNAME="$myhostname" PXE_BUNDLE_URL="\$B" PXE_HOOK_RETRIES=1 PXE_HOOK_TIMEOUT=2 sh /tmp/pxe-bootstrap.sh ) >/tmp/pxe-agent-hook.log 2>&1 || true
 d-i partman-auto/method string lvm
 d-i partman-auto-lvm/guided_size string max
 d-i partman-lvm/device_remove_lvm boolean true
@@ -110,8 +119,8 @@ d-i debian-installer/add-kernel-opts string $kernel_options_post
 d-i finish-install/reboot_in_progress note
 d-i cdrom-detect/eject boolean false
 
-### Late command: allow root password login over SSH (initial baseline)
-# pxe_just_once: for a registered System, tell Cobbler that the install finished
+### Late command: allow root password login over SSH (requested default root/admin)
+# P0: pxe_just_once. For a registered System, tell Cobbler that the install finished
 # so the next boot uses local disk instead of reinstalling. This mirrors RHEL's
 # built-in-autoinstall_done curl and Ubuntu's conditional late-command. /usr/bin/wget
 # exists in the verified netboot initrd (initrd-trusted.gz), and the call is
@@ -120,4 +129,4 @@ d-i cdrom-detect/eject boolean false
 #if $getVar('system_name', '') != ''
 #set $pxe_nopxe = ' && (wget -q -O /dev/null -T 10 -t 2 "http://%s/cblr/svc/op/nopxe/system/%s" || true)' % ($http_server, $system_name)
 #end if
-d-i preseed/late_command string in-target sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config && mkdir -p /target/lib/firmware/rtl_nic && cp -a /lib/firmware/rtl_nic/. /target/lib/firmware/rtl_nic/$pxe_nopxe
+d-i preseed/late_command string in-target sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config && mkdir -p /target/lib/firmware/rtl_nic && cp -a /lib/firmware/rtl_nic/. /target/lib/firmware/rtl_nic/$pxe_nopxe ; ( B="http://$http_server/httpboot/pxe-agent"; wget -q -T 8 -t 1 -O /tmp/pxe-bootstrap.sh "\$B/pxe-bootstrap.sh" && PXE_STAGE=install_done PXE_MESSAGE="debian late_command: installation complete" PXE_AGENT_TOKEN="$getVar('pxe_agent_token','')" PXE_BOOT_MAC="$getVar('pxe_boot_mac','')" PXE_HOSTNAME="$myhostname" PXE_BUNDLE_URL="\$B" PXE_INSTALL_AGENT=1 PXE_INSTALL_ROOT=/target sh /tmp/pxe-bootstrap.sh ) >>/tmp/pxe-agent-hook.log 2>&1 || true
